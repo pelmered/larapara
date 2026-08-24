@@ -20,6 +20,8 @@ use Pelmered\LaraPara\Exceptions\InvalidAmount;
 use Pelmered\LaraPara\Exceptions\InvalidConfiguration;
 use Pelmered\LaraPara\Exceptions\UnsupportedCurrency;
 use Pelmered\LaraPara\Exchange\ArrayExchange;
+use Pelmered\LaraPara\Exchange\CachedExchange;
+use Pelmered\LaraPara\Exchange\MemoizedExchange;
 use Pelmered\LaraPara\MoneyFormatter\MoneyFormatter;
 use PhpStaticAnalysis\Attributes\Returns;
 use PhpStaticAnalysis\Attributes\Throws;
@@ -213,11 +215,28 @@ class MoneyConverter
      * round — USD to EUR by reversing EUR/USD, then EUR to SEK — and answers nothing at all the
      * other way round, where routing is tried over a driver that cannot reverse a single hop and
      * reversal is then offered a whole route it has no way to invert.
+     *
+     * Both caching layers sit inside both of those, so what they keep is what the driver said rather
+     * than what a reversal or a route made of it: a rate cached per pair is a rate whichever way it
+     * was asked for, and a route recomputed from cached hops costs nothing to recompute.
      */
     #[Throws(InvalidConfiguration::class)]
     protected static function compose(): Exchange
     {
-        $exchange = static::driver();
+        // Directly around the driver, under every other layer and whether or not the rate cache is
+        // on: the driver is the expensive one, and one layer up the route search asks about the same
+        // pair more than once on its own.
+        $exchange = new MemoizedExchange(static::driver());
+
+        if (Config::get('larapara.exchange.cache.enabled', true)) {
+            $store = Config::get('larapara.exchange.cache.store');
+
+            $exchange = new CachedExchange(
+                $exchange,
+                is_string($store) ? $store : null,
+                Config::get('larapara.exchange.cache.ttl', CachedExchange::DEFAULT_TTL),
+            );
+        }
 
         if (Config::get('larapara.exchange.reverse', true)) {
             $exchange = new ReversedCurrenciesExchange($exchange);

@@ -40,6 +40,11 @@ class TestCase extends \Orchestra\Testbench\TestCase
             $config->set('larapara.currency_cache.type', false);
             $config->set('larapara.available_currencies', ['USD', 'EUR', 'SEK']);
 
+            // Off for the same reason the currency cache is: a cached rate outlives the rates a test
+            // configures next, so every test but the ones about the cache would be reading the
+            // previous one's answer. RateCacheTest turns it on.
+            $config->set('larapara.exchange.cache.enabled', false);
+
             // Setup queue database connections.
             /*
             $config([
