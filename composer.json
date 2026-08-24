@@ -48,6 +48,10 @@
     "conflict": {
         "phpstan/phpstan": "2.1.12"
     },
+    "suggest": {
+        "florianv/swap": "Live exchange rates from ~25 feeds, through moneyphp's Money\\Exchange\\SwapExchange",
+        "florianv/exchanger": "The rate fetching layer Swap is built on, through moneyphp's Money\\Exchange\\ExchangerExchange"
+    },
     "extra": {
         "laravel": {
             "providers": [

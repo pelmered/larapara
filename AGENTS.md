@@ -56,6 +56,27 @@ amount in *major* units and the output is *minor* units, so `'100'` in USD parse
 feeding the result back in scales it by the minor unit a second time. The accept/refuse boundary is
 specified case-by-case in the README's parsing section — treat those examples as the spec.
 
+**A conversion is measured in the registry, not in ISO 4217.** `MoneyConverter` (static like
+`MoneyFormatter`; explicit only — no cast converts) runs `Money\Converter` over a `Money\Exchange`, which
+is *the* extension point: `larapara.exchange.driver` names a class and the container resolves it, the way
+`currency_provider` does. A LaraPara `loadRates(): array` interface is structurally impossible — moneyphp's
+`SwapExchange`/`ExchangerExchange` answer one pair over HTTP and cannot enumerate a table — so `quote()` is
+the contract. `Converter` scales a rate by the *difference in minor units* between the two currencies
+(`Converter.php:64`), so the `Currencies` it is handed decides the answer: `RegistryCurrencies` exists
+because `ISOCurrencies` throws for BTC and overrides a provider's rescaled ISO currency, either of which
+misplaces the decimal point by orders of magnitude. `rate()` returns the provider's ratio (157 for
+USD→JPY); `convert()` multiplies by the scaled one (1.57). A rate is a decimal at scale 14 in moneyphp —
+`ArrayExchange` validates every configured rate at construction because `FixedExchange` takes `'0'` and
+`'-1.5'` silently and refuses exponent notation only at conversion time.
+
+**The exchange stack is `Indirect(Reversed(Cached(Memoized($driver))))`, and the nesting is load-bearing.**
+Reversal inside routing is what lets every BFS hop reverse; a test pins that the inverted nesting fails.
+`Cached` remembers misses as `false` and its `flexible()` callback must never throw — Laravel runs it inside
+`defer()` on a stale hit — so it catches `UnresolvableCurrencyPairException` and nothing else, letting
+`InvalidConfiguration` escape. The composed stack is a static memo keyed on `larapara.exchange`, not a
+container singleton, which would freeze config at first resolve. `money:cache`/`money:clear` do not touch
+rates; they expire. Dated/historical rates are an explicit non-goal: `quote()` has no time parameter.
+
 **Currencies flow provider → repository → cache.** A `CurrenciesProvider` (ISO by default, optional
 crypto, or a custom container-resolved class) supplies the list; `CurrencyRepository` applies
 `available_currencies`/`excluded_currencies` and caches the result; `Currency::fromCode()` throws

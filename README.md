@@ -39,6 +39,7 @@ writes an amount.
   - [Where the formatting comes from](#where-the-formatting-comes-from)
 - [Validating user input](#validating-user-input)
 - [Currencies](#currencies)
+- [Converting between currencies](#converting-between-currencies)
 - [Caching](#caching)
 - [Using LaraPara with Filament](#using-larapara-with-filament)
 - [Roadmap](#roadmap)
@@ -55,12 +56,14 @@ writes an amount.
   column, the currency column and an index in one call.
 - A currency registry — ISO 4217 currencies out of the box, optional crypto currencies, an allow/deny list
   of currencies for your application, custom providers, and caching that hooks into `php artisan optimize`.
+- `MoneyConverter` — explicit conversion between currencies over any [Money PHP] exchange, with the
+  reversed and routed rates, the rounding mode and the per-pair rate cache wired up for you.
 - No UI dependencies. This package is framework-agnostic beyond Laravel itself; there is no Filament,
   Livewire or Blade code in it.
 - Modern and strict tooling: PHP 8.2+, Pest, PHPStan level 8, Pint, Rector, and full type coverage.
 
-Every public method on `MoneyFormatter`, `Currency`, `CurrencyRepository` and `CurrencyCollection` is
-considered stable API and will not change without a major version bump.
+Every public method on `MoneyFormatter`, `MoneyConverter`, `Currency`, `CurrencyRepository` and
+`CurrencyCollection` is considered stable API and will not change without a major version bump.
 
 **Are you using this package to make profits? Please consider [sponsoring me](https://github.com/sponsors/pelmered).**
 
@@ -110,6 +113,14 @@ MONEY_AVAILABLE_CURRENCIES="USD,EUR,SEK"
 | `currency_cache.ttl`      | `MONEY_CURRENCY_CACHE_TTL`      | `[2592000, 31556926]`    | Cache TTL in seconds. `flexible` takes a `[fresh, expires]` pair — the value is served stale between the two — which needs the config file; a single number from `.env` is used for both. |
 | `load_crypto_currencies`  | `MONEY_LOAD_CRYPTO_CURRENCIES`  | `false`                  | Add crypto currencies to the currency list.                                                        |
 | `currency_cast_to`        | `MONEY_CURRENCY_CAST`           | `LaraPara\...\Currency`  | What `CurrencyCast` returns: LaraPara's `Currency` (recommended) or `Money\Currency`.               |
+| `exchange.driver`         | –                               | `ArrayExchange`          | Implementation of `Money\Exchange` that answers a currency pair. See [where the rates come from](#where-the-rates-come-from). |
+| `exchange.rates`          | –                               | `[]`                     | Rate table for the default driver, keyed base currency then counter currency.                       |
+| `exchange.reverse`        | `MONEY_EXCHANGE_REVERSE`        | `true`                   | Answer a pair the driver only has the other way round, by dividing into 1.                          |
+| `exchange.indirect`       | `MONEY_EXCHANGE_INDIRECT`       | `false`                  | Route a missing pair through the available currencies. One driver call per currency probed — see [reversing and routing a rate](#reversing-and-routing-a-rate). |
+| `exchange.rounding_mode`  | –                               | `RoundingMode::HalfUp`   | How a converted amount is rounded to a whole minor unit. Every call takes one that overrides it.    |
+| `exchange.cache.enabled`  | `MONEY_EXCHANGE_CACHE`          | `true`                   | Cache rates per pair, and remember a pair the driver has no rate for.                               |
+| `exchange.cache.store`    | `MONEY_EXCHANGE_CACHE_STORE`    | `null` (default store)   | Cache store rates are kept in.                                                                      |
+| `exchange.cache.ttl`      | –                               | `[3600, 86400]`          | `[fresh, stored]` in seconds. A rate older than `fresh` is served while it is refreshed after the response. |
 
 ### Locale
 
@@ -1041,6 +1052,236 @@ class MyCurrenciesProvider implements CurrenciesProvider
 The provider is resolved from the container, so you can inject dependencies into it — for example to load
 currencies from your database or an API.
 
+## Converting between currencies
+
+`Pelmered\LaraPara\MoneyConverter\MoneyConverter` converts an amount from one currency into another.
+It is static and stateless like `MoneyFormatter`, and explicit like it: nothing converts on the way into
+or out of a column. An amount is stored in the currency it was charged in, and showing it in the currency
+a reader prefers is a display decision made where the display happens.
+
+```php
+use Pelmered\LaraPara\MoneyConverter\MoneyConverter;
+
+MoneyConverter::convert($product->price, 'SEK');            // Money, from a Money
+MoneyConverter::convertMinor(123456, 'USD', 'SEK');         // Money, from minor units
+MoneyConverter::rate('USD', 'SEK');                         // '10.8712'
+```
+
+Both currencies of every call go through the registry, so a code
+[`available_currencies`](#available-currencies) does not list throws `UnsupportedCurrency` rather than
+being converted into. Either end takes a code, a `Currency` or a `Money\Currency`. Converting a currency
+to itself returns the amount unchanged without asking the exchange for anything — but it still validates
+both currencies, so a currency your application does not support is refused even there.
+
+`convertMinor()` takes an amount in whole minor units, the way every other amount in this package is
+counted, and both methods hand back a `Money` — so `getAmount()` is minor units of the currency it
+landed in, ready for `MoneyFormatter::format()` or for a money column.
+
+```php
+// $1234.56 at 10.8712 SEK to the dollar
+$converted = MoneyConverter::convertMinor(123456, 'USD', 'SEK');
+
+$converted->getAmount();                                // '1342115'
+MoneyFormatter::format($converted, 'sv_SE');            // 13 421,15 kr
+```
+
+### Rates and minor units
+
+`rate()` answers the rate between the two **currencies** — 157 for USD/JPY, the number you would read
+off a board. `convert()` multiplies by that rate scaled by the difference in minor units between the two
+currencies, because the amount going in and the amount coming out are both counts of minor units. With
+`USD/JPY` at `157`, `USD/BHD` at `0.376` and `USD/BTC` at `0.000015` configured:
+
+```php
+MoneyConverter::rate('USD', 'JPY');                         // '157'   — not 1.57
+
+// $100.00, which is 10000 minor units, in each of them
+MoneyConverter::convertMinor(10000, 'USD', 'JPY');          // '15700'  — ¥15700, JPY counts no decimals
+MoneyConverter::convertMinor(10000, 'USD', 'BHD');          // '37600'  — 37.600 BHD, BHD counts three
+MoneyConverter::convertMinor(10000, 'USD', 'BTC');          // '150000' — 0.0015 BTC, BTC counts eight
+```
+
+Both currencies' scales come from your currency registry, not from ISO 4217. This is the part that is
+easy to get wrong: Money PHP's own `ISOCurrencies` has never heard of BTC and overrides a provider that
+gives an ISO currency a [scale of its own](#custom-currency-lists), so a conversion measured through it
+lands orders of magnitude out. `Pelmered\LaraPara\Currencies\RegistryCurrencies` is the list handed to
+Money PHP instead, and it throws for a currency outside `available_currencies` rather than guessing two
+decimals for it.
+
+### Rounding
+
+A converted amount is rounded to a whole minor unit of the currency it lands in. The mode comes from
+`larapara.exchange.rounding_mode`, and every call takes one that overrides it:
+
+```php
+use Pelmered\LaraPara\Enum\RoundingMode;
+
+// 37.600 BHD at ¥416 to the dinar is ¥15641.6, which no whole yen is
+MoneyConverter::convertMinor(37600, 'BHD', 'JPY');                        // '15642' — half up
+MoneyConverter::convertMinor(37600, 'BHD', 'JPY', RoundingMode::Down);    // '15641'
+```
+
+`RoundingMode` has a case for each of Money PHP's eight modes: `HalfUp`, `HalfDown`, `HalfEven`,
+`HalfOdd`, `Up`, `Down`, `HalfPositiveInfinity` and `HalfNegativeInfinity`. Configure it as the enum case
+(which survives `config:cache`) or as the string it is backed by, `'half_up'`.
+
+### Where the rates come from
+
+The extension point is Money PHP's own `Money\Exchange`:
+
+```php
+interface Exchange
+{
+    public function quote(Currency $baseCurrency, Currency $counterCurrency): CurrencyPair;
+}
+```
+
+One pair at a time, on demand. That is deliberately not an interface that hands over a table of rates:
+Money PHP's third-party drivers, `SwapExchange` and `ExchangerExchange`, fetch a single pair over HTTP
+and cannot enumerate a table at all, so anything shaped like `loadRates(): array` would have shut them
+out. Name your implementation in the config and it is resolved from the container, so it can take
+dependencies:
+
+```php
+'exchange' => [
+    'driver' => MyExchange::class,
+],
+```
+
+The default driver is `Pelmered\LaraPara\Exchange\ArrayExchange`, over a table of rates keyed base
+currency then counter currency:
+
+```php
+'exchange' => [
+    'rates' => [
+        'USD' => ['SEK' => '10.8712', 'JPY' => '157'],
+        'EUR' => ['SEK' => '11.4520'],
+    ],
+],
+```
+
+Write a rate as a string to keep every digit of it. A numeric string in Money PHP *is* a decimal at 14
+places — the scale both of its calculators run at — so a string is kept exactly as written, while a rate
+given as an `int` or a `float` has already been through a double and is rendered at that scale.
+
+Every rate is checked when the table is built, and the pair it refuses is named in the exception. Money
+PHP's own `FixedExchange` takes the same table and reads it verbatim, so every mistake in it surfaces at
+conversion time or not at all: an unquoted `1.5` raises a `TypeError` the first time that pair is quoted,
+`(string) 0.00001` is `"1.0E-5"` to PHP and throws when an amount is converted through it, and `'0'` and
+`'-1.5'` are accepted outright — silently converting every amount to nothing, or to its own negation.
+Zero, negative, exponent notation, anything non-numeric, `NAN` and `INF` all throw `InvalidConfiguration`
+here instead, while the mistake is still in front of whoever made it. So does a positive float too small
+to survive being rendered at 14 places, which is a zero rate by the time Money PHP reads it.
+
+An empty table throws `InvalidConfiguration` too, and says that no rates are configured — which is a
+different thing from a pair nobody publishes, and stays a different thing all the way out.
+
+#### Using Swap or Exchanger
+
+Money PHP ships drivers for [florianv/swap](https://github.com/florianv/swap) and
+[florianv/exchanger](https://github.com/florianv/exchanger), which read live rates from some 25 feeds.
+Neither is a dependency of this package. Require the one you want, bind it, and point the driver at it:
+
+```php
+use Money\Exchange\SwapExchange;
+
+$this->app->singleton(SwapExchange::class, fn () => new SwapExchange(
+    (new \Swap\Builder)->add('ecb')->build()
+));
+```
+
+```php
+'exchange' => [
+    'driver' => SwapExchange::class,
+],
+```
+
+Leave the rate cache on for these. Every `quote()` they answer is an HTTP request.
+
+### Reversing and routing a rate
+
+A feed publishes the direction it publishes, and rarely every pair. Two config flags close those gaps:
+
+```php
+'exchange' => [
+    'reverse'  => true,   // answer USD/SEK from a configured SEK/USD
+    'indirect' => false,  // route a missing pair through the currencies you do have
+],
+```
+
+`reverse` is on by default: the inverse of a published rate is not a guess, and a table written by hand
+almost always holds one direction of each pair. It divides into 1 at 14 decimals, which is where a
+reversed or routed rate stops being as round as the one that was configured:
+
+```php
+// With EUR/USD configured as '1.0870'
+MoneyConverter::rate('EUR', 'USD');   // '1.0870'          — as written
+MoneyConverter::rate('USD', 'EUR');   // '0.91996320147194' — 1 / 1.0870
+```
+
+`indirect` is **off** by default, and that default is worth keeping unless you know you want it. It
+searches for a route breadth-first, asking the driver about every available currency it has not ruled out
+— at every step of the search, not once. Over a configured table that is free. Over a driver that fetches
+one pair at a time it is one HTTP request per probe, and an unfiltered ISO list is some 180 currencies, so
+a single conversion on a cold cache is hundreds of requests. Limit `available_currencies` to the
+currencies you actually deal in before turning it on, and leave the rate cache on: the misses it
+remembers are most of what the search asks about.
+
+Reversing sits inside routing, so every hop of a route can be reversed too. A table holding only EUR/USD
+and EUR/SEK answers USD/SEK — USD to EUR by reversing EUR/USD, then EUR to SEK. A pair that neither
+reaches throws `Pelmered\LaraPara\Exceptions\ExchangeRateNotFound`, which is this package's own
+exception whatever driver is behind the exchange, and which chains Money PHP's.
+
+### Caching rates
+
+Rates are cached per pair, with a flexible cache:
+
+```php
+'exchange' => [
+    'cache' => [
+        'enabled' => true,
+        'store'   => null,          // null uses the default cache store
+        'ttl'     => [3600, 86400], // fresh for an hour, kept for a day
+    ],
+],
+```
+
+A rate past the `fresh` window is served while it is fetched again after the response; only one past
+`stored` makes a request wait. A pair the driver has **no** rate for is remembered too, which is what
+makes `indirect` affordable at all — the search misses on nearly every currency it probes, and
+remembered those cost one probe each per fresh window instead of one per request.
+
+Nothing clears every rate, and `money:cache` and `money:clear` have nothing to do with them: rates
+expire, and a remembered miss is re-probed after the fresh window like any other entry, so a pair your
+feed starts publishing is picked up on its own. To drop one pair you know is wrong:
+
+```php
+use Illuminate\Support\Facades\Cache;
+use Pelmered\LaraPara\Exchange\CachedExchange;
+
+Cache::forget(CachedExchange::key('USD', 'SEK')); // 'larapara:rate:USD/SEK'
+```
+
+One thing to know if your rates live in `larapara.exchange.rates`: the cache sits above the driver, so an
+edited rate is picked up when the cached one goes stale rather than on the next request. Set
+`MONEY_EXCHANGE_CACHE=false` if you would rather read the table every time — there is nothing to save by
+caching a static array.
+
+Within a single process the whole exchange is also held in memory, against the configuration it was
+composed from, so changing any of `larapara.exchange.*` at runtime composes the exchange that
+configuration asks for. The driver itself is asked at most once per pair per process whether or not rates
+are cached across requests. If your application rebinds the driver in the container without changing any
+configuration, call `MoneyConverter::clearMemo()` to have the next conversion pick it up.
+
+### What this does not do
+
+**Dated and historical rates are not supported, and cannot be added behind this API.** `Exchange::quote()`
+takes two currencies and no date, and `SwapExchange` calls `latest()`. Every rate here is the current one.
+If you need the rate that applied on the day an order was placed, store the converted amount — or the
+rate — on the order when it is placed, which is what you want for an invoice anyway.
+
+Nothing converts inside a cast either. `MoneyCast` reads and writes the currency the row is in.
+
 ## Caching
 
 The currency list is cached with a flexible cache by default. Two commands are included:
@@ -1076,8 +1317,10 @@ shared pieces that UI layers like the Filament package build their symbol placem
 
 Open an issue if you want any of this, or something else. It helps a lot if you describe your use case.
 
-- Currency conversion. Store amounts in a base currency and convert to the user's preferred currency on
-  the fly.
+- Conversion at the cast level, so a model can hand back an amount already in the currency the reader
+  prefers instead of the one the row is stored in. [Converting between
+  currencies](#converting-between-currencies) covers the explicit API today, and a cast that converts on
+  read is tracked in [#16](https://github.com/pelmered/larapara/issues/16).
 
 ## Contributing
 

@@ -595,3 +595,24 @@ MoneyFormatter::formatFromMinor(123456, Currency::fromCode('USD'), 'en_US', show
 // formatNumber() is the replacement where the value is a plain number rather than minor units:
 MoneyFormatter::formatNumber(1234.56, 'en_US'); // Output: 1,234.56
 ```
+
+## Currency conversion needs the new `exchange` config key
+
+`MoneyConverter` is new, so nothing about existing behaviour changes — but the config key it reads is,
+and one case needs a command run before a conversion works.
+
+`mergeConfigFrom()` is a shallow `array_merge`, and Laravel skips it **entirely** when the configuration
+is cached. So an application that published `config/larapara.php` before this version and caches its
+config has no `exchange` key at all: the published file does not have it, and the package's defaults are
+never merged in. Every read of `larapara.exchange.*` carries a call-site default, so a conversion with no
+rates configured tells you that no rates are configured rather than failing on a missing key — but the
+flags and the TTLs you configure will be the defaults until the key exists.
+
+If you have published the config file:
+
+```bash
+php artisan vendor:publish --tag=larapara-config --force   # or copy the `exchange` block across by hand
+php artisan config:clear
+```
+
+If you have not published it, there is nothing to do.
