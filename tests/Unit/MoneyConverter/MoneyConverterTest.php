@@ -18,6 +18,7 @@ use Pelmered\LaraPara\Tests\Support\Exchange\SpyExchange;
 
 beforeEach(function (): void {
     CurrencyRepository::clearCache();
+    MoneyConverter::clearMemo();
 
     Config::set('larapara.available_currencies', ['USD', 'EUR', 'SEK', 'JPY', 'BHD']);
     Config::set('larapara.exchange.rates', [
@@ -29,6 +30,7 @@ beforeEach(function (): void {
 
 afterEach(function (): void {
     CurrencyRepository::clearCache();
+    MoneyConverter::clearMemo();
 });
 
 // The numbers that fail against moneyphp's own ISOCurrencies, or against any bridge that assumes two
