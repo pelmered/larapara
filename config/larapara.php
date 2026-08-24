@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 use Pelmered\LaraPara\Currencies\Currency;
 use Pelmered\LaraPara\Currencies\Providers\ISOCurrenciesProvider;
+use Pelmered\LaraPara\Enum\RoundingMode;
+use Pelmered\LaraPara\Exchange\ArrayExchange;
 
 return [
 
@@ -143,4 +145,49 @@ return [
     | code 'available_currencies' does not list throws UnsupportedCurrency when the row is read.
     */
     'currency_cast_to' => env('MONEY_CURRENCY_CAST', Currency::class),
+
+    /*
+    |---------------------------------------------------------------------------
+    | Currency conversion
+    |---------------------------------------------------------------------------
+    |
+    | Pelmered\LaraPara\MoneyConverter\MoneyConverter converts an amount from one
+    | currency into another through a `driver`: any implementation of
+    | Money\Exchange, resolved from the container. The default one reads the
+    | `rates` table below; moneyphp also ships drivers for florianv/swap and
+    | florianv/exchanger, which answer one pair at a time over HTTP.
+    |
+    | `rates` is keyed base currency, then counter currency, and holds the rate
+    | between the two currencies — 157 for USD/JPY, the number you would read off
+    | a board, not one scaled by either currency's minor unit. Write a rate as a
+    | string to keep every digit of it; a rate is read as a decimal at 14 places.
+    |
+    | `reverse` answers USD/SEK from a configured SEK/USD by dividing into 1.
+    | `indirect` routes a pair the table omits through the currencies it has, and
+    | is off by default: it asks the driver about every available currency, which
+    | is free over a table and hundreds of HTTP requests over Swap.
+    |
+    | `rounding_mode` is how a converted amount is rounded to a whole minor unit,
+    | and every call takes one that overrides it.
+    |
+    | Rates are cached per pair, and a pair the driver has no rate for is
+    | remembered too, so a missing pair is not re-fetched on every request. The
+    | cache is a flexible one: `ttl` is [fresh, stored] in seconds, an entry older
+    | than `fresh` is served while it is refreshed after the response, and one
+    | older than `stored` is fetched again inline. Set `enabled` to false to ask
+    | the driver every time.
+    |
+    */
+    'exchange' => [
+        'driver'        => ArrayExchange::class,
+        'rates'         => [],
+        'reverse'       => env('MONEY_EXCHANGE_REVERSE', true),
+        'indirect'      => env('MONEY_EXCHANGE_INDIRECT', false),
+        'rounding_mode' => RoundingMode::HalfUp,
+        'cache'         => [
+            'enabled' => env('MONEY_EXCHANGE_CACHE', true),
+            'store'   => env('MONEY_EXCHANGE_CACHE_STORE'),
+            'ttl'     => [3600, 86400], // 1 hour fresh, 1 day stored
+        ],
+    ],
 ];

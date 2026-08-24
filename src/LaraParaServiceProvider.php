@@ -9,6 +9,7 @@ use Illuminate\Database\Schema\ColumnDefinition;
 use Pelmered\LaraPara\Commands\CacheCommand;
 use Pelmered\LaraPara\Commands\ClearCacheCommand;
 use Pelmered\LaraPara\Exceptions\InvalidColumnScale;
+use Pelmered\LaraPara\Exchange\ArrayExchange;
 use PhpStaticAnalysis\Attributes\Throws;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
@@ -50,6 +51,22 @@ class LaraParaServiceProvider extends PackageServiceProvider
                 CacheCommand::class,
                 ClearCacheCommand::class,
             ]);
+    }
+
+    /**
+     * The default exchange driver, bound from configuration the way the currency provider is
+     * resolved from it: the driver is named in `larapara.exchange.driver` and resolved from the
+     * container, so the one that reads a configured table has to be resolvable from there too.
+     *
+     * Bound rather than made a singleton, so that an application which changes the rates at runtime
+     * — a scheduled job that rewrites them, a tenant with its own — is answered with the table it
+     * now configures. MoneyConverter memoizes the composed stack against the configuration itself.
+     */
+    public function packageRegistered(): void
+    {
+        $this->app->bind(ArrayExchange::class, static function (): ArrayExchange {
+            return new ArrayExchange((array) config('larapara.exchange.rates', []));
+        });
     }
 
     public function boot(): void
