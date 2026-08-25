@@ -64,6 +64,25 @@ it('does not route a pair through another currency unless it is asked to', funct
     expect(MoneyConverter::rate('USD', 'SEK'))->toBe('10.53541858325665');
 });
 
+// More than one hop. The search is breadth-first, so it finds the shortest route it can, and each hop
+// multiplies into the last — three hops here, and the rate is the product of the three.
+it('routes through more than one intermediate currency', function (): void {
+    Config::set('larapara.available_currencies', ['USD', 'EUR', 'SEK', 'JPY']);
+    Config::set('larapara.exchange.indirect', true);
+    Config::set('larapara.exchange.rates', [
+        'USD' => ['EUR' => '0.92'],
+        'EUR' => ['SEK' => '11.4520'],
+        'SEK' => ['JPY' => '14.4'],
+    ]);
+
+    // USD to EUR to SEK to JPY: 0.92 * 11.4520 * 14.4.
+    expect(MoneyConverter::rate('USD', 'JPY'))->toBe('151.71609600000000');
+
+    // And the amount that comes out of it is still whole minor units of JPY, which counts none of them:
+    // $100.00 is 10000 minor units, and 100 * 151.716096 is ¥15172 to the nearest yen.
+    expect(MoneyConverter::convertMinor(10000, 'USD', 'JPY')->getAmount())->toBe('15172');
+});
+
 it('reports a route it cannot find as a missing rate', function (): void {
     Config::set('larapara.exchange.indirect', true);
     Config::set('larapara.exchange.rates', ['USD' => ['SEK' => '10.8712']]);

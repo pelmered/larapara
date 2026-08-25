@@ -2,7 +2,10 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Money\Currency as MoneyCurrency;
 use Money\Exception\UnresolvableCurrencyPairException;
 use Money\Money;
@@ -167,6 +170,70 @@ it('converts a currency to itself without asking the exchange', function (): voi
         ->and(MoneyConverter::convertMinor(10000, 'USD', 'usd')->getAmount())->toBe('10000')
         ->and(MoneyConverter::rate('USD', 'USD'))->toBe('1')
         ->and($spy->asked)->toBe([]);
+});
+
+// moneyphp compares a currency by its code with a case-sensitive ===, and Converter refuses a quote
+// whose base currency is not equal to the money's own. So a Money built with a lower-cased code is the
+// path every layer has to leave the caller's own currency objects alone on: it is why the two caching
+// layers keep the ratio and rebuild the pair around the currencies they were passed, rather than
+// keeping the CurrencyPair the driver returned.
+it('converts a Money whose currency code is not upper case', function (): void {
+    $converted = MoneyConverter::convert(new Money(10000, new MoneyCurrency('usd')), 'SEK');
+
+    expect($converted->getAmount())->toBe('108712')
+        ->and($converted->getCurrency()->getCode())->toBe('SEK');
+});
+
+it('converts a lower cased currency through every layer', function (): void {
+    Config::set('larapara.exchange.cache.enabled', true);
+
+    // Cached, then memoized, then read back for the same pair spelled the other way.
+    expect(MoneyConverter::convert(new Money(10000, new MoneyCurrency('usd')), 'SEK')->getAmount())
+        ->toBe('108712')
+        ->and(MoneyConverter::convert(new Money(10000, new MoneyCurrency('USD')), 'sek')->getAmount())
+        ->toBe('108712');
+
+    // And through reversal, which builds a pair of its own from the currencies it was handed.
+    expect(MoneyConverter::convert(new Money(10000, new MoneyCurrency('sek')), 'usd')->getAmount())
+        ->toBe('920');
+});
+
+// A refund is an amount like any other, and a Money holds a negative one.
+it('converts a negative amount, and zero', function (): void {
+    expect(MoneyConverter::convertMinor(-10000, 'USD', 'JPY')->getAmount())->toBe('-15700')
+        ->and(MoneyConverter::convertMinor(0, 'USD', 'JPY')->getAmount())->toBe('0')
+        ->and(MoneyConverter::convertMinor(-10000, 'USD', 'USD')->getAmount())->toBe('-10000');
+});
+
+// The converted amount is whole minor units of the currency it landed in, which is exactly what the
+// cast writes — so what comes out of a conversion goes into a money column without anything in between.
+it('stores a converted amount in a money column', function (): void {
+    Schema::create('converted_posts', function (Blueprint $table): void {
+        $table->id();
+        $table->money('price');
+        $table->timestamps();
+    });
+
+    $id = DB::table('converted_posts')->insertGetId([
+        'price'          => MoneyConverter::convertMinor(10000, 'USD', 'JPY')->getAmount(),
+        'price_currency' => 'JPY',
+        'created_at'     => now(),
+        'updated_at'     => now(),
+    ]);
+
+    $row = DB::table('converted_posts')->find($id);
+
+    expect($row->price)->toEqual(15700)
+        ->and($row->price_currency)->toBe('JPY');
+});
+
+// A mode the enum has no case for. The ValueError names the value and the enum but not the config key
+// it was read from, which is the one misconfiguration in this feature that does not say where to look.
+it('refuses a configured rounding mode that is not a case', function (): void {
+    Config::set('larapara.exchange.rounding_mode', 'sideways');
+
+    expect(fn (): Money => MoneyConverter::convertMinor(10000, 'USD', 'JPY'))
+        ->toThrow(ValueError::class, 'is not a valid backing value for enum');
 });
 
 it('says which pair has no rate', function (): void {

@@ -172,6 +172,22 @@ it('picks up a pair the driver starts answering', function (): void {
     expect(MoneyConverter::rate('USD', 'SEK'))->toBe('10.8712');
 });
 
+// Reversal sits outside the cache, so what a reversed lookup leaves behind looks alarming and is right:
+// the forward pair is cached as a miss, because the driver genuinely has no rate for it, and the reverse
+// is cached as the rate the driver gave. The division is redone per request; the driver, which is the
+// expensive part, is asked once per pair per fresh window either way.
+it('caches the direction the driver answered, and the miss it did not', function (): void {
+    $spy = spyDriver(['SEK' => ['USD' => '0.092']]);
+
+    MoneyConverter::rate('USD', 'SEK');
+    MoneyConverter::clearMemo();
+    MoneyConverter::rate('USD', 'SEK');
+
+    expect($spy->asked)->toBe(['USD/SEK', 'SEK/USD'])
+        ->and(Cache::get('larapara:rate:USD/SEK'))->toBeFalse()
+        ->and(Cache::get('larapara:rate:SEK/USD'))->toBe('0.092');
+});
+
 it('drops both keys of a rate it is told to forget', function (): void {
     $exchange = new CachedExchange(new SpyExchange(['USD' => ['SEK' => '10.8712']]));
 
